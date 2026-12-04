@@ -1,0 +1,66 @@
+# Business OS — private capture utility
+
+This branch is a **code-only delivery channel**, not an application release.
+Its entry point supports only `capture` and `verify`. It cannot deploy an
+application, migrate a database, activate discipline controls, or restore data.
+Do not merge this delivery branch into an application branch.
+
+## Requirements and safety boundaries
+
+- Native Linux, Python 3.10+, root, local Docker Unix socket.
+- A previously inspected, supported six-container Business OS deployment.
+  Supply the release directory and database name privately on the server.
+  The container prefix is derived from the `release-<id>` directory basename.
+- The tool pins the reviewed frontend build/version-file digest and verifies
+  service routing, mounted paths, configured images and database identity.
+  A different layout is refused, not automatically adapted.
+- It reads the live database using an exported read-only snapshot and saves a
+  logical dump, roles, mounted files/configuration and the selected cached images.
+  It does not restart services, install dependencies, create Docker resources,
+  perform business writes, or upload artifacts.
+- Files must remain stable across capture. Unsupported xattrs/ACLs, symlinks,
+  hardlinks, special files, ambiguous layouts and unsupported table sizes cause
+  refusal. This is intentionally conservative; do not bypass the checks.
+- Fingerprints cover supported application tables, roles and Storage object
+  references. They are private evidence for a later isolated restore, not proof
+  that application behavior or disaster recovery has already been tested.
+- Output is restricted to `/root/bos-protection`. Bundles contain credentials
+  and real data. They are private local files, **not encrypted or offsite copies**.
+  Never commit, upload publicly, or paste their contents into an issue.
+- A same-disk copy does not protect against disk loss. A separate verified
+  private copy and a successful isolated restore are required before deployment.
+
+## Usage
+
+Download from an immutable commit, compare the SHA-256 with the separately
+retained release receipt, then run:
+
+```sh
+python3 -I bos.pyz --help
+python3 -I bos.pyz capture "$RELEASE" "$DATABASE"
+python3 -I bos.pyz verify "$CAPTURE_ID"
+```
+
+Set `RELEASE` and `DATABASE` privately from the inspected deployment; they are
+not shipped in this repository. Do not pipe downloaded code into a shell.
+On failure, stop and retain the partial bundle for private diagnosis. Do not
+delete existing backups or rerun blindly. A success receipt explicitly reports
+`restore: NOT_RUN`, `independent_copy: NOT_VERIFIED`,
+`production_deployment: false`, and `disaster_recovery_ready: false`.
+
+The public entry point is `bos.pyz`; other modules are implementation details.
+Only fixed error codes and aggregate evidence are emitted. Keep receipts
+private too. No customer data, server configuration, backups, logs, test
+fixtures, application history or workflow definitions are included here.
+
+## Reproducible package
+
+Run `python3 build.py` from a checked-out immutable revision. The explicit
+eight-file allowlist, fixed ZIP metadata and uncompressed bytes make
+`bos.pyz` reproducible. `bos.pyz.sha256` records its digest, but a digest
+downloaded alongside an artifact is not independent authentication: compare
+against the separately retained receipt.
+
+Local validation includes actual PostgreSQL 17 synthetic snapshot/dump/restore
+tests, file/reference checks and negative cases. These tests are not a
+production restore drill or an application acceptance test.
