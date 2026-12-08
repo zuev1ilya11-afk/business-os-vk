@@ -3,7 +3,8 @@ import "../company-design.css";
 import "../approved-home.css";
 import "../company-profile.css";
 import "../premium-site.css";
-import SiteMotion from "../components/SiteMotion";
+import "../unslop-shell.css";
+import "../unslop-home.css";
 export default function App({ Component, pageProps }: AppProps) {
-  return <><SiteMotion/><Component {...pageProps}/></>;
+  return <Component {...pageProps}/>;
 }

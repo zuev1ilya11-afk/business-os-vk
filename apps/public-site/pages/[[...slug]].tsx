@@ -1,3 +1,4 @@
+import InlineArrow from "../components/InlineArrow";
 import type { GetServerSideProps } from "next";
 import type { ReactNode } from "react";
 import { Layout, Breadcrumbs } from "../components/Layout";
@@ -51,10 +52,10 @@ export const getServerSideProps: GetServerSideProps<Props> = async (ctx) => {
   return {props: {path, staging: process.env.WEBSITE_ENV !== "production", nonce: String(ctx.req.headers["x-csp-nonce"] || "")}};
 };
 function ContactButtons({ secondary = true }: { secondary?: boolean }) {
-  return <div className="hm-actions">{company.phone && <a className="hm-btn" href={phoneHref}>Позвонить <span aria-hidden="true">↗</span></a>}{(secondary || !company.phone) && <a className={company.phone?"hm-btn hm-btn-outline":"hm-btn"} href={"mailto:" + company.email}>Написать на почту <span aria-hidden="true">↗</span></a>}</div>;
+  return <div className="hm-actions">{company.phone && <a className="hm-btn" href={phoneHref}>Позвонить <span aria-hidden="true"><InlineArrow /></span></a>}{(secondary || !company.phone) && <a className={company.phone?"hm-btn hm-btn-outline":"hm-btn"} href={"mailto:" + company.email}>Написать на почту <span aria-hidden="true"><InlineArrow /></span></a>}</div>;
 }
 function Categories() {
-  return <div className="hm-services-grid">{groups.map((g, i) => <a className={"hm-service-card hm-service-" + g.id} key={g.id} href={"/categories/" + g.id}><div className="hm-service-top"><span className="hm-index">{String(i + 1).padStart(2,"0")}</span><span className="hm-card-arrow" aria-hidden="true">↗</span></div><ServicePhoto key={g.id} category={g.id} alt={g.name}/><div><h3>{g.name}</h3><p>{g.note}</p></div></a>)}</div>;
+  return <div className="hm-services-grid">{groups.map((g, i) => <a className={"hm-service-card hm-service-" + g.id} key={g.id} href={"/categories/" + g.id}><div className="hm-service-top"><span className="hm-index">{String(i + 1).padStart(2,"0")}</span><span className="hm-card-arrow" aria-hidden="true"><InlineArrow /></span></div><ServicePhoto key={g.id} category={g.id} alt={g.name}/><div><h3>{g.name}</h3><p>{g.note}</p></div></a>)}</div>;
 }
 function Process() {
   return <div className="hm-steps">{steps.map(([title, text],i) => <div key={title} className="hm-step"><span className="hm-index">{String(i+1).padStart(2,"0")} /</span><h3>{title}</h3><p>{text}</p></div>)}</div>;
@@ -62,17 +63,14 @@ function Process() {
 function FAQ() {
   return <div className="hm-faq">{questions.map(([q,a]) => <details key={q}><summary>{q}<span aria-hidden="true">+</span></summary><p>{a}</p></details>)}</div>;
 }
-function ContactBanner() {
-  return <section className="hm-contact-band"><div className="hm-shell hm-contact-inner"><div><span className="hm-kicker">СВЯЗЬ С КОМПАНИЕЙ</span><h2>Обсудим вашу задачу.</h2><p>Расскажите, что нужно установить или отремонтировать.</p></div><div>{company.phone && <a className="hm-large-phone" href={phoneHref}>{company.phone}</a>}<a className="hm-mail" href={"mailto:" + company.email}>{company.email} ↗</a></div></div></section>;
-}
 function ArticleList() {
-  return <div className="hm-article-grid">{articles.filter(a => a.published).map(a => <a className="hm-article-card" href={"/articles/" + a.slug} key={a.slug}><div className="hm-article-art"><img src={a.cover} alt="" width="420" height="240" loading="lazy"/></div><span className="hm-kicker">{a.category}</span><h3>{a.title}</h3><p>{a.excerpt}</p><span className="hm-link">Читать статью ↗</span></a>)}</div>;
+  return <div className="hm-article-grid">{articles.filter(a => a.published).map(a => <a className="hm-article-card" href={"/articles/" + a.slug} key={a.slug}><div className="hm-article-art"><img src={a.cover} alt="" width="420" height="240" loading="lazy"/></div><span className="hm-kicker">{a.category}</span><h3>{a.title}</h3><p>{a.excerpt}</p><span className="hm-link">Читать статью <InlineArrow /></span></a>)}</div>;
 }
-function Intro({title, text, kicker = "ДОМАШНИЙ МАСТЕР"}: {title:string; text?:string; kicker?:string}) {
+function Intro({title, text, kicker = "Домашний мастер"}: {title:string; text?:string; kicker?:string}) {
   return <div className="hm-page-intro"><span className="hm-kicker">{kicker}</span><h1>{title}</h1>{text && <p>{text}</p>}</div>;
 }
 function ServiceRows({list}: {list: typeof serviceList}) {
-  return <div className="hm-service-rows">{list.map(s => <a key={s.slug} href={"/services/" + s.slug}><div><h3>{s.name}</h3><p>{s.description}</p></div><span className="hm-card-arrow" aria-hidden="true">↗</span></a>)}</div>;
+  return <div className="hm-service-rows">{list.map(s => <a key={s.slug} href={"/services/" + s.slug}><div><h3>{s.name}</h3><p>{s.description}</p></div><span className="hm-card-arrow" aria-hidden="true"><InlineArrow /></span></a>)}</div>;
 }
 export default function Page({path, staging, nonce}: Props) {
   const service = serviceList.find(s => path === "/services/" + s.slug);
@@ -86,7 +84,7 @@ export default function Page({path, staging, nonce}: Props) {
   else {
     let inner: ReactNode;
     if (path === "/services") inner = <><Intro title="Наши услуги" text="Бытовой монтаж, ремонт и подключение оборудования, фасадные работы. Выберите нужное направление."/><Categories/><FacadeHighlight/></>;
-    else if (path === "/facades") inner = <><Intro title="Фасадные работы и утепление" text={facadeDescription} kicker="СТРОИТЕЛЬНОЕ НАПРАВЛЕНИЕ"/><FacadeDetails/></>;
+    else if (path === "/facades") inner = <><Intro title="Фасадные работы и утепление" text={facadeDescription} kicker="Фасадные работы"/><FacadeDetails/></>;
     else if (group) {
       const sub = path.split("/")[3];
       inner = <><Intro title={group.name} text={group.note}/><ServiceRows list={serviceList.filter(s => s.category_slug === group.id && (!sub || s.subcategory_slug === sub))}/></>;
@@ -98,14 +96,14 @@ export default function Page({path, staging, nonce}: Props) {
     else if (path === "/documents") inner = <><Intro title="Документы и реквизиты" text="Информация об исполнителе и документы для обсуждения сотрудничества."/><DocumentsContent/></>;
     else if (path === "/feedback") inner = <><Intro title="Отзывы и обратная связь" text="Связь с компанией после выполненных работ."/><FeedbackContent/></>;
     else if (path === "/business") inner = <><Intro title="Сотрудничество" text="Работаем с компаниями в Санкт-Петербурге: бытовой монтаж, ремонт и фасадные работы."/><BusinessDetails/></>;
-    else if (path === "/contacts") inner = <><Intro title="Контакты" text={company.phone?"Свяжитесь с нами напрямую — по телефону или электронной почте.":"Свяжитесь с нами напрямую по электронной почте."}/><div className="hm-contact-cards">{company.phone && <div><span className="hm-kicker">ТЕЛЕФОН</span><a href={phoneHref}>{company.phone}</a><p>Для обсуждения работ и визита мастера.</p></div>}<div><span className="hm-kicker">ЭЛЕКТРОННАЯ ПОЧТА</span><a href={"mailto:" + company.email}>{company.email}</a><p>Для вопросов и делового сотрудничества.</p></div><div><span className="hm-kicker">КОМПАНИЯ</span><strong>ИП Шагалина И.Б.</strong><p>Санкт-Петербург</p></div></div></>;
+    else if (path === "/contacts") inner = <><Intro title="Контакты" text={company.phone?"Свяжитесь с нами напрямую — по телефону или электронной почте.":"Свяжитесь с нами напрямую по электронной почте."}/><div className="hm-contact-cards">{company.phone && <div><span className="hm-kicker">Телефон</span><a href={phoneHref}>{company.phone}</a><p>Для обсуждения работ и визита мастера.</p></div>}<div><span className="hm-kicker">Электронная почта</span><a href={"mailto:" + company.email}>{company.email}</a><p>Для вопросов и делового сотрудничества.</p></div><div><span className="hm-kicker">Компания</span><strong>ИП Шагалина И.Б.</strong><p>Санкт-Петербург</p></div></div></>;
     else if (path === "/guarantee") inner = <><Intro title="Гарантия на работы" text="На бытовые работы — 1 год с учётом применимых условий."/><div className="hm-prose"><p>{company.guaranteeNote} Гарантийные условия по фасадным работам согласовываем для конкретного объекта.</p><p>Если после визита возник вопрос по выполненной работе, свяжитесь с нами, сообщите дату и адрес работ. Уточним ситуацию и дальнейшие действия.</p><ContactButtons/></div></>;
     else if (path === "/areas") inner = <><Intro title="Работаем в Санкт-Петербурге" text="Возможность выезда по конкретному адресу и время визита уточняйте при обращении."/><ContactButtons/></>;
     else if (path === "/faq") inner = <><Intro title="Вопросы и ответы"/><FAQ/></>;
     else if (path === "/articles") inner = <><Intro title="Полезные статьи" text="Как подготовиться к визиту мастера и заранее обсудить детали работ."/><ArticleList/></>;
     else if (article) inner = <><Intro title={article.title} text={article.excerpt} kicker={article.category}/><article className="hm-prose">{article.body.split("\n\n").map((part,i) => {const [first,...rest] = part.split("\n");return first.startsWith("## ") ? <section key={i}><h2>{first.slice(3)}</h2><p>{rest.join(" ")}</p></section> : <p key={i}>{part}</p>;})}</article></>;
     else inner = <><Intro title={title} text="Попробуйте открыть сайт чуть позже или напишите нам на почту."/><ContactButtons/></>;
-    body = <><Breadcrumbs items={[[title,path]]} nonce={nonce}/><section className="hm-shell hm-page">{inner}</section>{path !== "/contacts" && <ContactBanner/>}</>;
+    body = <><Breadcrumbs items={[[title,path]]} nonce={nonce}/><section className="hm-shell hm-page">{inner}</section></>;
   }
   return <Layout title={title} description={description} path={path} staging={staging} nonce={nonce} noindex={["/maintenance","/500"].includes(path)}>{body}</Layout>;
 }

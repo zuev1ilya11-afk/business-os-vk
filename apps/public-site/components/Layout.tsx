@@ -1,15 +1,20 @@
 import Head from "next/head";
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { company, phoneHref } from "../lib/company";
 
 const navigation = [
   ["Услуги", "/services"],
   ["Фасады", "/facades"],
-  ["Наши работы", "/#works"],
   ["О компании", "/how-it-works"],
+  ["Работы", "/#works"],
+];
+const moreNavigation = [
   ["Для бизнеса", "/business"],
   ["Статьи", "/articles"],
-  ["Контакты", "/contacts"],
+  ["Гарантия", "/guarantee"],
+  ["Вопросы и ответы", "/faq"],
+  ["Мастерам", "/careers"],
+  ["Документы", "/documents"],
 ];
 export function Layout({ children, title, description, path = "/", staging = false, nonce = "", noindex = false }: {
   children: ReactNode;
@@ -21,10 +26,35 @@ export function Layout({ children, title, description, path = "/", staging = fal
   nonce?: string;
   noindex?: boolean;
 }) {
+  const menu = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const element = menu.current;
+    if (!element) return;
+    element.open = false;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && element.open) {
+        element.open = false;
+        element.querySelector("summary")?.focus();
+      }
+    };
+    const closeOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !element.contains(event.target)) element.open = false;
+    };
+    const desktop = window.matchMedia("(min-width: 1000px)");
+    const closeOnDesktop = () => { if (desktop.matches) element.open = false; };
+    document.addEventListener("keydown", closeOnEscape);
+    document.addEventListener("pointerdown", closeOutside);
+    desktop.addEventListener("change", closeOnDesktop);
+    return () => {
+      document.removeEventListener("keydown", closeOnEscape);
+      document.removeEventListener("pointerdown", closeOutside);
+      desktop.removeEventListener("change", closeOnDesktop);
+    };
+  }, [path]);
   const canonical = company.siteUrl ? new URL(path, company.siteUrl).href : "";
   const summary = description || "Бытовые, монтажные и фасадные работы в Санкт-Петербурге: монтаж карнизов и штор, сантехника, электрика, подключение техники, утепление и отделка фасадов.";
   return (
-    <div className="hm-site">
+    <div className={"hm-site hm-unslop" + (path === "/" ? " hm-home" : "")}>
       <Head>
         <title>{title + " · " + company.name}</title>
         <meta name="description" content={summary} />
@@ -36,7 +66,9 @@ export function Layout({ children, title, description, path = "/", staging = fal
         <meta property="og:type" content="website" />
         <meta property="og:locale" content="ru_RU" />
         {canonical && <meta property="og:url" content={canonical} />}
-        <link rel="icon" href="/brand-house.svg" type="image/svg+xml" />
+        <link rel="icon" href="/unslop-mark.svg" type="image/svg+xml" />
+        <link rel="preload" href="/fonts/manrope-variable.ttf" as="font" type="font/ttf" crossOrigin="anonymous" />
+        {company.siteUrl && <meta property="og:image" content={new URL("/work-photos/unslop-hero.webp", company.siteUrl).href} />}
         {company.siteUrl && <script nonce={nonce} type="application/ld+json" dangerouslySetInnerHTML={{__html: JSON.stringify({
           "@context": "https://schema.org", "@type": "HomeAndConstructionBusiness",
           name: company.name, url: company.siteUrl, ...(company.phone ? { telephone: company.phone } : {}),
@@ -45,37 +77,46 @@ export function Layout({ children, title, description, path = "/", staging = fal
       </Head>
       <a className="hm-skip" href="#main">К содержанию</a>
       {staging && <div className="hm-stage">Тестовая версия сайта</div>}
-      <header className="hm-header">
-        <div className="hm-shell hm-header-inner">
-          <a className="hm-brand" href="/" aria-label="Домашний мастер — главная">
-            <img src="/brand-house.svg" width="44" height="44" alt="" />
-            <span>Домашний мастер<small>Монтаж, ремонт и фасадные работы</small></span>
+      <header className="us-header">
+        <div className="us-shell us-header-inner">
+          <a className="us-brand" href="/" aria-label="Домашний мастер — главная">
+            <span>Домашний <span className="us-brand-last">мастер</span></span>
           </a>
-          <nav className="hm-desktop-nav" aria-label="Основная навигация">
+          <nav className="us-desktop-nav" aria-label="Основная навигация">
             {navigation.map(([label, url]) => <a key={url} href={url} aria-current={path === url ? "page" : undefined}>{label}</a>)}
           </nav>
-          {company.phone ? <a className="hm-header-call" href={phoneHref}>{company.phone} <span aria-hidden="true">↗</span></a> : <a className="hm-header-call" href={"mailto:" + company.email}>Написать <span aria-hidden="true">↗</span></a>}
-          <details className="hm-mobile-menu">
-            <summary>Меню <span aria-hidden="true">+</span></summary>
-            <nav aria-label="Мобильная навигация">
+          <a className="us-header-contact" href={path === "/" ? "#contacts" : "/contacts"}>Контакты</a>
+          <details ref={menu} className="us-mobile-menu">
+            <summary aria-label="Меню сайта"><span aria-hidden="true" className="us-menu-lines" /></summary>
+            <nav aria-label="Мобильная навигация" onClick={event => {
+              if (event.target instanceof Element && event.target.closest("a") && menu.current) menu.current.open = false;
+            }}>
               {navigation.map(([label, url]) => <a key={url} href={url}>{label}</a>)}
-              {company.phone && <a href={phoneHref}>{company.phone}</a>}
-              <a href={"mailto:" + company.email}>{company.email}</a>
+              <a href={path === "/" ? "#contacts" : "/contacts"}>Контакты</a>
+              <div className="us-menu-extra">{moreNavigation.slice(0, 2).map(([label, url]) => <a key={url} href={url}>{label}</a>)}</div>
+              <a className="us-menu-mail" href={"mailto:" + company.email}>{company.email}</a>
             </nav>
           </details>
         </div>
       </header>
       <main id="main">{children}</main>
-      <footer className="hm-footer">
-        <div className="hm-shell hm-footer-grid">
-          <div><a className="hm-brand hm-footer-brand" href="/"><img src="/brand-house.svg" width="44" height="44" alt=""/><span>Домашний мастер</span></a><p>Бытовые, монтажные и фасадные работы.<br/>Санкт-Петербург</p></div>
-          <div><h2>Компания</h2><a href="/services">Услуги</a><a href="/facades">Фасадные работы</a><a href="/#works">Примеры работ</a><a href="/how-it-works">Как мы работаем</a><a href="/business">Сотрудничество</a><a href="/quality">Контроль качества</a><a href="/guarantee">Гарантия</a></div>
-          <div><h2>Информация</h2><a href="/areas">Районы обслуживания</a><a href="/articles">Полезные статьи</a><a href="/faq">Вопросы и ответы</a><a href="/feedback">Обратная связь</a><a href="/careers">Мастерам</a><a href="/documents">Документы</a><a href="/contacts">Контакты</a></div>
-          <div><h2>Связаться</h2>{company.phone && <a className="hm-footer-phone" href={phoneHref}>{company.phone}</a>}<a href={"mailto:" + company.email}>{company.email}</a><p>ИП Шагалина И.Б.</p></div>
+      <footer className="us-footer us-shell" id="contacts">
+        <div className="us-footer-contact">
+          <h2>Обсудим вашу задачу</h2>
+          <div>
+            <a className="us-footer-email" href={"mailto:" + company.email}>{company.email}</a>
+            {company.phone && <a className="us-footer-phone" href={phoneHref}>{company.phone}</a>}
+            <p>Санкт-Петербург<br/>ИП Шагалина И.Б.</p>
+            <a className="us-privacy-link" href="/privacy">Политика конфиденциальности</a>
+          </div>
         </div>
-        <div className="hm-shell hm-footer-bottom"><span>© {new Date().getFullYear()} Домашний мастер</span><a href="/privacy">Политика конфиденциальности</a><span>Санкт-Петербург</span></div>
+        <nav className="us-footer-nav" aria-label="Дополнительная навигация">
+          {moreNavigation.map(([label, url]) => <a key={url} href={url}>{label}</a>)}
+          <a href="/quality">Контроль качества</a>
+          <a href="/feedback">Обратная связь</a>
+        </nav>
+        <div className="us-footer-bottom"><span>© {new Date().getFullYear()} Домашний мастер</span><a href="/areas">Санкт-Петербург</a></div>
       </footer>
-      <div className={"hm-mobile-contact"+(company.phone?"":" hm-email-only")}>{company.phone && <a href={phoneHref}>Позвонить <span aria-hidden="true">↗</span></a>}<a href={"mailto:" + company.email}>Написать <span aria-hidden="true">↗</span></a></div>
     </div>
   );
 }

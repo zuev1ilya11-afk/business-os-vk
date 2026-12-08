@@ -1,7 +1,7 @@
 name: Company site preview (no deployment)
 on:
   push:
-    branches: [feat/site-company-redesign-20261124]
+    branches: [feat/site-company-redesign-20261124, feat/site-unslop-20261208]
   workflow_dispatch:
 permissions:
   contents: read
