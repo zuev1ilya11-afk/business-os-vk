@@ -1,13 +1,53 @@
 "use strict";
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
-const { chromium } = require("@playwright/test");
+const { chromium } = require("playwright");
 const origin = process.env.COMPANY_PREVIEW_ORIGIN || "http://127.0.0.1:4173";
 const screens = process.env.COMPANY_PREVIEW_DIR || "company-preview";
 const expectPhone = process.env.COMPANY_EXPECT_PHONE !== "0";
+const routes = ["/", "/services", "/categories/curtains", "/services/ustanovka-karniza", "/facades", "/how-it-works", "/business", "/quality", "/careers", "/documents", "/feedback", "/contacts", "/privacy", "/articles/podgotovit-zayavku", "/articles/mokryy-ili-ventiliruemyy-fasad", "/articles/podklyuchenie-tehniki-podgotovka", "/faq"];
+
+function collectErrors(page, errors) {
+  page.on("pageerror", error => errors.push(page.url() + ": " + error.message));
+  page.on("console", message => {
+    if (message.type() === "error") errors.push(page.url() + ": " + message.text());
+  });
+}
+
+async function checkServices(page) {
+  const services = page.locator("#services details");
+  assert.equal(await services.count(), 6, "all six household service directions");
+  for (const service of await services.all()) {
+    const summary = service.locator("summary");
+    assert.ok(await summary.isVisible(), "service can be discovered without expanding it");
+    await summary.press("Enter");
+    assert.equal(await service.getAttribute("open"), "", "Enter expands the service");
+    assert.ok(await service.locator('a[href^="/categories/"]').isVisible(), "service has a usable category link");
+    assert.ok(await service.locator('a[href^="mailto:home_master92@mail.ru"]').isVisible(), "service has a usable email link");
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "expanded service does not create horizontal overflow");
+    await summary.press("Space");
+    assert.equal(await service.getAttribute("open"), null, "Space collapses the service");
+  }
+}
+
+async function checkMobileMenu(page) {
+  const menu = page.locator("header details");
+  const summary = menu.locator("summary");
+  assert.ok(await summary.isVisible(), "mobile menu is accessible");
+  await summary.press("Enter");
+  assert.equal(await menu.getAttribute("open"), "", "keyboard opens mobile menu");
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "open mobile menu does not create horizontal overflow");
+  await page.keyboard.press("Escape");
+  assert.equal(await menu.getAttribute("open"), null, "Escape closes mobile menu");
+  await summary.press("Space");
+  await menu.locator('a[href="#works"], a[href="/#works"]').click();
+  await page.waitForURL(url => url.hash === "#works");
+  assert.equal(await menu.getAttribute("open"), null, "choosing a page section closes mobile menu");
+}
+
 (async () => {
   await fs.mkdir(screens, {recursive: true});
-  const browser = await chromium.launch({headless: true});
+  const browser = await chromium.launch({headless: true, executablePath: process.env.COMPANY_BROWSER_PATH || undefined});
   try {
     for (const route of ["/order", "/request?kind=business", "/login"]) {
       const res = await fetch(origin + route, {redirect:"manual"});
@@ -19,16 +59,18 @@ const expectPhone = process.env.COMPANY_EXPECT_PHONE !== "0";
     assert.ok(Buffer.from(await proposal.arrayBuffer()).subarray(0,5).toString() === "%PDF-", "proposal PDF");
     for (const width of [1440, 768, 390, 360]) {
       const page = await browser.newPage({viewport: {width, height: 900}, deviceScaleFactor: 1});
+      page.setDefaultTimeout(15000);
       const errors = [];
-      page.on("pageerror", error => errors.push(error.message));
-      for (const route of ["/", "/services", "/categories/curtains", "/services/ustanovka-karniza", "/facades", "/how-it-works", "/business", "/quality", "/careers", "/documents", "/feedback", "/contacts", "/privacy", "/articles/podgotovit-zayavku", "/articles/mokryy-ili-ventiliruemyy-fasad", "/articles/podklyuchenie-tehniki-podgotovka", "/faq"]) {
+      collectErrors(page, errors);
+      for (const route of routes) {
         const res = await page.goto(origin + route, {waitUntil: "networkidle"});
         assert.equal(res.status(), 200, route);
         assert.equal(await page.locator("h1").count(), 1, route + " h1");
         assert.equal(await page.locator("form, input, textarea").count(), 0, route + " intake controls");
-        assert.equal(await page.locator('a[href^="/request"], a[href^="/order"], a[href^="/client/"]').count(), 0, route + " hidden booking");
+        assert.equal(await page.locator('a[href^="/request"], a[href^="/order"], a[href^="/client/"], a[href^="/login"]').count(), 0, route + " no booking or personal account links");
+        assert.equal(await page.getByRole("link", {name:/Личный кабинет|Войти/}).count(), 0, route + " no personal account CTA");
         if (expectPhone) {
-          assert.ok(await page.locator('a[href="tel:+79816849719"]').count(), route + " telephone");
+          assert.ok(await page.locator('footer a[href="tel:+79816849719"]').count(), route + " optional telephone in footer");
         } else {
           assert.equal(await page.locator('a[href^="tel:"]').count(), 0, route + " no telephone links");
           const html = await page.content();
@@ -42,57 +84,99 @@ const expectPhone = process.env.COMPANY_EXPECT_PHONE !== "0";
           for (const img of photos) img.loading = "eager";
           await Promise.all(photos.map(img => img.decode().catch(() => {})));
         });
-        assert.equal(await page.locator(".hm-photo-fallback").count(), 0, route + " local photo fallback");
         assert.ok(await page.locator("img").evaluateAll(imgs => imgs.every(img => img.naturalWidth > 0)), route + " broken image");
         if (route === "/" || route === "/business") {
-          assert.ok(await page.getByText("Лемана ПРО", {exact:true}).count(), route + " partner");
-          assert.ok(await page.getByText("Петрович", {exact:true}).count(), route + " partner");
+          const text = await page.locator("main").innerText();
+          assert.match(text, /Лемана\s+Про/i, route + " partner");
+          assert.match(text, /Петрович/, route + " partner");
         }
         if (route === "/facades") {
           for (const heading of ["Мокрый фасад", "Вентилируемый фасад", "Утепление фасадов"])
             assert.equal(await page.getByRole("heading", {name:heading,exact:true}).count(), 1);
         }
         if (route === "/") {
-          assert.equal(await page.locator(".hm-approved-service").count(), 6, "all household services");
-          assert.equal(await page.locator(".hm-approved-service:visible").count(), 6, "all services visible");
-          assert.ok(await page.locator(".hm-quality").count(), "quality section");
-          assert.ok(await page.locator(".hm-useful").count(), "article preview");
-          assert.ok(await page.locator(".hm-team").count(), "team section");
-          assert.ok(await page.locator(".hm-hero-photo img").evaluate((img,w)=>img.naturalWidth >= (w <= 600 ? 800 : 1200), width), "new hero resolution");
-          const grid = page.locator(".hm-gallery-card");
-          assert.equal(await grid.count(), 6);
-          await page.getByRole("button", {name:"Сантехника",exact:true}).click();
-          assert.equal(await grid.count(), 3);
-          await grid.first().click();
-          assert.equal(await page.locator(".hm-gallery-detail").count(), 1);
-          await page.getByRole("button", {name:"Закрыть подробности"}).click();
-          assert.equal(await page.locator(".hm-gallery-detail").count(), 0);
-          await page.getByRole("button", {name:"Бытовая техника",exact:true}).click();
-          assert.equal(await grid.count(), 1);
-          await page.getByRole("button", {name:"Прочие",exact:true}).click();
-          assert.equal(await grid.count(), 4);
-          await page.getByRole("button", {name:"Все",exact:true}).click();
-          await page.getByRole("button", {name:"Показать ещё работы"}).click();
-          assert.equal(await grid.count(), 10);
-          await page.getByRole("button", {name:"Свернуть",exact:true}).click();
-          assert.equal(await grid.count(), 6);
-          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "gallery overflow");
+          await checkServices(page);
+          assert.equal(await page.locator("#works img").count(), 2, "approved two-photo portfolio");
+          assert.match(await page.locator("#works").innerText(), /иллюстраци/i, "illustrations are not presented as verified portfolio photographs");
+          const facades = page.getByRole("region", {name:"Отделка и утепление фасадов"});
+          const disclosure = facades.locator("details");
+          if (await disclosure.count()) {
+            await disclosure.locator("summary").press("Enter");
+            assert.ok(await facades.locator('a[href="/facades"]').isVisible(), "facade details lead to the full service page");
+            await disclosure.locator("summary").press("Space");
+          } else {
+            assert.ok(await facades.locator('a[href="/facades"]').isVisible(), "facades lead to the full service page");
+          }
+          if (width <= 768) await checkMobileMenu(page);
         }
-        if (route === "/" || route === "/contacts" || route === "/facades" || route === "/how-it-works" || route === "/business") {
-          await page.evaluate(async () => { const root=document.documentElement; root.style.scrollBehavior="auto"; window.scrollTo(0,0); for(let y=0;y<root.scrollHeight;y+=Math.max(400,innerHeight-80)){window.scrollTo(0,y);await new Promise(r=>setTimeout(r,45));}window.scrollTo(0,0);root.style.removeProperty("scroll-behavior"); });
-          await page.waitForTimeout(1000);
-          await page.screenshot({path: screens + "/" + (route === "/" ? "home" : route.slice(1)) + "-" + width + ".png", fullPage: true});
+        const capture = (route === "/" && (width === 1440 || width === 390)) || (route === "/facades" && width === 390);
+        if (capture) {
+          await page.evaluate(async () => {
+            await document.fonts.ready;
+            window.scrollTo({top:0, behavior:"instant"});
+          });
+          await page.screenshot({path: screens + "/" + (route === "/" ? "home" : "facades") + "-" + width + ".png", fullPage: true, animations: "disabled"});
         }
       }
       assert.deepEqual(errors, [], width + "px client errors");
       await page.close();
     }
+
     const reduced = await browser.newPage({viewport:{width:390,height:844},reducedMotion:"reduce"});
-    await reduced.goto(origin + "/", {waitUntil:"networkidle"});
-    assert.equal(await reduced.locator(".hm-approved-hero h1").evaluate(el=>getComputedStyle(el).animationName), "none");
-    assert.equal(await reduced.locator(".hm-intro-motion").count(), 0);
-    assert.equal(await reduced.locator(".hm-hero-photo img").evaluate(el=>getComputedStyle(el).transform), "none");
+    const reducedErrors = [];
+    collectErrors(reduced, reducedErrors);
+    await reduced.goto(origin + "/", {waitUntil:"domcontentloaded"});
+    const runningAnimations = () => document.getAnimations().filter(animation =>
+      (animation.playState === "running" || animation.pending) && animation.effect?.getComputedTiming().activeDuration > 0
+    ).map(animation => ({state:animation.playState, duration:animation.effect.getComputedTiming().activeDuration}));
+    assert.deepEqual(await reduced.evaluate(runningAnimations), [], "reduced motion has no ongoing nonzero-duration animations");
+    assert.equal(await reduced.locator('.hm-intro-motion, [data-site-loader], [role="progressbar"]').count(), 0, "no introductory loader");
+    const heroImage = reduced.locator("main img").first();
+    await heroImage.evaluate(img => img.decode());
+    await reduced.evaluate(() => document.fonts.ready);
+    const heroPosition = img => ({top:img.getBoundingClientRect().top + window.scrollY, transform:getComputedStyle(img).transform});
+    const before = await heroImage.evaluate(heroPosition);
+    await reduced.evaluate(async () => {
+      window.scrollTo({top:200, behavior:"instant"});
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    const after = await heroImage.evaluate(heroPosition);
+    assert.ok(Math.abs(after.top - before.top) <= 1, "hero remains in the same document position while scrolling");
+    assert.equal(after.transform, before.transform, "hero has no scroll-driven transform");
+    await reduced.locator("#services summary").first().press("Enter");
+    assert.deepEqual(await reduced.evaluate(runningAnimations), [], "reduced motion also applies when opening a service");
+    assert.deepEqual(reducedErrors, [], "reduced-motion client errors");
     await reduced.close();
-    console.log("Information site: pages, local images, PDF, gallery, responsive layout and reduced motion checks passed.");
+
+    const noJs = await browser.newPage({viewport:{width:390,height:844},javaScriptEnabled:false});
+    await noJs.goto(origin + "/", {waitUntil:"networkidle"});
+    const service = noJs.locator("#services details").first();
+    await service.locator("summary").press("Enter");
+    assert.equal(await service.getAttribute("open"), "", "service information works without JavaScript");
+    const category = service.locator('a[href^="/categories/"]');
+    const categoryPath = await category.getAttribute("href");
+    assert.ok(await category.isVisible(), "category link is visible without JavaScript");
+    await noJs.keyboard.press("Tab");
+    assert.ok(await category.evaluate(link => document.activeElement === link), "Tab reaches the category link from its summary");
+    await Promise.all([
+      noJs.waitForURL(origin + categoryPath),
+      noJs.keyboard.press("Enter"),
+    ]);
+    assert.equal(await noJs.locator("h1").count(), 1, "category navigation works without JavaScript");
+    await noJs.goto(origin + "/", {waitUntil:"networkidle"});
+    const menu = noJs.locator("header details");
+    await menu.locator("summary").press("Enter");
+    assert.equal(await menu.getAttribute("open"), "", "native menu works without JavaScript");
+    const facadeLink = menu.locator('a[href="/facades"]');
+    assert.ok(await facadeLink.isVisible(), "mobile menu link is visible without JavaScript");
+    await facadeLink.focus();
+    assert.ok(await facadeLink.evaluate(link => document.activeElement === link), "mobile menu link receives keyboard focus");
+    await Promise.all([
+      noJs.waitForURL(origin + "/facades"),
+      noJs.keyboard.press("Enter"),
+    ]);
+    assert.equal(await noJs.locator("h1").count(), 1, "menu navigation works without JavaScript");
+    await noJs.close();
+    console.log("Information site: routes, images, PDF, service disclosures, mobile menu, responsive layout, reduced motion and navigation without JavaScript passed.");
   } finally { await browser.close(); }
 })().catch(error => {console.error(error); process.exitCode=1;});
