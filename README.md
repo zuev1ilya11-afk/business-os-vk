@@ -21,6 +21,30 @@ Do not merge this delivery branch into an application branch.
 - Files must remain stable across capture. Unsupported xattrs/ACLs, symlinks,
   hardlinks, special files, ambiguous layouts and unsupported table sizes cause
   refusal. This is intentionally conservative; do not bypass the checks.
+- Four known PostgreSQL configuration paths under `/etc/postgresql` may be
+  inside the running database container rather than a host mount. For these,
+  the native Linux reader binds the exact Docker process with a pidfd and
+  read-only `/proc/PID/root` descriptors. It rejects a dead/replaced process,
+  a different user namespace, the host root, changed mount namespace, links,
+  special files, xattrs and files over 1 MiB. It neither enters namespaces nor
+  signals processes. No storage-driver directory or GraphDriver field is used.
+  The local Docker socket peer and caller must have a proven common PID view;
+  the target process must match the exact Docker cgroup scope. Root mount IDs
+  are compared as well as inode/device identity. Leaves are classified through
+  `O_PATH` before any I/O-capable open.
+  This path requires kernel support for socket-bound peer pidfds
+  (`SO_PEERPIDFD`, Linux 6.5+), a private source PID namespace, and sufficient
+  native-host permissions. Unsupported kernels or process views stop capture;
+  there is no numeric-PID fallback or automatic privilege change.
+- Such files are preserved as bounded bytes plus UID/GID, mode, modification
+  time and SHA-256 inside the **private** hashed proof. A successful receipt
+  includes `container_config_files` and `bundle_format`.
+  The private selected-path list must exactly match the stored file proof.
+- Captures containing these files use **bundle format 2**, requiring
+  `container_config_fd_v1`. Older restore tools deliberately refuse it.
+  Do not lower the format number or remove its feature marker to force an old
+  restorer to run: it would omit configuration. A format2-capable isolated
+  restore must still be implemented and verified before deployment.
 - Fingerprints cover supported application tables, roles and Storage object
   references. They are private evidence for a later isolated restore, not proof
   that application behavior or disaster recovery has already been tested.
@@ -56,7 +80,7 @@ fixtures, application history or workflow definitions are included here.
 ## Reproducible package
 
 Run `python3 build.py` from a checked-out immutable revision. The explicit
-eight-file allowlist, fixed ZIP metadata and uncompressed bytes make
+nine-file allowlist, fixed ZIP metadata and uncompressed bytes make
 `bos.pyz` reproducible. `bos.pyz.sha256` records its digest, but a digest
 downloaded alongside an artifact is not independent authentication: compare
 against the separately retained receipt.

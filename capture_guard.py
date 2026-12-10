@@ -1,5 +1,6 @@
 """Narrow protection adapter; no deployment or changes to live business data."""
 import copy
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -8,6 +9,7 @@ import re
 import backup
 import discovery
 import proof
+import container_config
 
 PROFILE_BUILD = "a6b5d500da608c0850a0"
 PROFILE_BUILD_SHA = "d43d313392906f6c8ac5f915479f26200995e3b603ef9eda3ac7b7aa56275c10"
@@ -74,8 +76,16 @@ def enrich_config(layout, query):
     need(all(p.is_dir() for p in live_sources), "DATABASE_DATA_MAPPING_INVALID")
     roots = set(Path(p) for p in layout["roots"])
     added_files = set()
+    container_paths = set()
     for name in data["files"]:
         target = posix(name)
+        mapped_config = any(src is not None and
+                            (target == mount or (directory and mount in target.parents))
+                            for src, mount, directory in mapped)
+        if not mapped_config:
+            need(str(target) in container_config.ALLOWED_PATHS, "CONFIG_PATH_UNMAPPED")
+            container_paths.add(str(target))
+            continue
         path = backup.safe_path(host_path(target, mapped))
         need(path.is_file() and path.stat().st_nlink == 1, "CONFIG_FILE_UNSAFE")
         added_files.add(path)
@@ -101,6 +111,7 @@ def enrich_config(layout, query):
             need(p in added_files, "UNPROVEN_DATABASE_FILE")
     result = copy.copy(layout)
     result["roots"] = roots
+    result["container_config_paths"] = sorted(container_paths)
     result["protected"] = sorted(set(Path(p) for p in layout.get("protected", []))
                                  | set(live_sources))
     return result
@@ -195,7 +206,11 @@ def capture_with_snapshot(layout, output, runner, *, session_factory=None, disco
     storage_env = {key: env.get(key) for key in
                    ("GLOBAL_S3_BUCKET", "TENANT_ID", "TUS_USE_FILE_VERSION_SEPARATOR")}
     factory = session_factory or (lambda: snapshot_client(layout, runner))
-    with factory() as tx:
+    config_paths = layout.get("container_config_paths", [])
+    with ExitStack() as stack:
+        config_lease = (stack.enter_context(container_config.Lease(
+            container(layout, "db"), config_paths, runner)) if config_paths else None)
+        tx = stack.enter_context(factory())
         evidence = {"version": 1, "snapshot": tx.snapshot,
                     **proof.fingerprints(tx.query),
                     "storage_root": str(storage_source(layout)),
@@ -211,6 +226,8 @@ def capture_with_snapshot(layout, output, runner, *, session_factory=None, disco
             need(current == evidence["globals"], "GLOBAL_CATALOG_CHANGED")
             proof.verify_storage(evidence, [str(p) for p in captured_layout["roots"]], inventory)
             verify_frontend(captured_layout["release"])
+            if config_lease is not None:
+                evidence["container_config"] = config_lease.verify()
             return evidence
         return backup.capture(layout, output, wrapped, evidence_provider=finish,
                               discover_again=discover_again or discover_current)

@@ -31,6 +31,7 @@ MAX_FILES = 500_000
 MAX_MANIFEST = 128 * MIB
 DEFAULT_OUTPUT = Path('/root/bos-recovery')
 FORMAT = 1
+FORMAT_CONTAINER_CONFIG = 2
 
 
 class Stop(Exception):
@@ -339,6 +340,43 @@ def verify_images(path, expected_ids, expected_images=None):
         raise Stop(exc.reason_code) from None
 
 
+def config_selection(value):
+    if not isinstance(value, list) or len(value) > 4:
+        raise Stop('CONTAINER_CONFIG_SELECTION_INVALID')
+    if value:
+        import container_config
+        if (not all(isinstance(p, str) and p in container_config.ALLOWED_PATHS for p in value)
+                or len(set(value)) != len(value)):
+            raise Stop('CONTAINER_CONFIG_SELECTION_INVALID')
+    return sorted(value)
+
+
+def container_config_count(private, manifest):
+    """New proof data must never be accepted by a format1-only restore reader."""
+    proof = private.get('proof')
+    selected = config_selection(private.get('container_config_paths', []))
+    present = isinstance(proof, dict) and 'container_config' in proof
+    if not present:
+        if selected or manifest.get('format') != FORMAT or 'required_features' in manifest:
+            raise Stop('CONTAINER_CONFIG_FORMAT_REQUIRED')
+        return 0
+    import container_config
+    if (manifest.get('format') != FORMAT_CONTAINER_CONFIG
+            or manifest.get('required_features') != [container_config.FEATURE]):
+        raise Stop('CONTAINER_CONFIG_FORMAT_REQUIRED')
+    record = proof['container_config']
+    if not isinstance(record, dict) or not isinstance(private.get('containers'), list):
+        raise Stop('CONTAINER_CONFIG_RECORD_INVALID')
+    sources = [c for c in private['containers'] if isinstance(c, dict)
+               and c.get('Id') == record.get('container_id')]
+    if len(sources) != 1:
+        raise Stop('CONTAINER_CONFIG_BINDING_CHANGED')
+    count = container_config.validate(record, sources[0])
+    if [item['path'] for item in record['files']] != selected:
+        raise Stop('CONTAINER_CONFIG_COVERAGE_MISMATCH')
+    return count
+
+
 def verify(bundle, *, allow_partial=False):
     bundle = private_dir(bundle)
     if not allow_partial and (bundle.name.startswith('.') or bundle.name.endswith('.partial')):
@@ -349,7 +387,9 @@ def verify(bundle, *, allow_partial=False):
     if ms.st_uid != os.geteuid() or ms.st_mode & 0o077:
         raise Stop('PRIVATE_FILE_REQUIRED')
     manifest = read_json(bundle / 'manifest.json')
-    if (manifest.get('format') != FORMAT or manifest.get('capture') != 'COMPLETE'
+    if (type(manifest.get('format')) is not int
+            or manifest['format'] not in (FORMAT, FORMAT_CONTAINER_CONFIG)
+            or manifest.get('capture') != 'COMPLETE'
             or set(manifest.get('payloads', {})) != PAYLOADS):
         raise Stop('MANIFEST_INVALID')
     for name, expected in manifest['payloads'].items():
@@ -362,6 +402,7 @@ def verify(bundle, *, allow_partial=False):
     inventory_data = read_json(bundle / 'inventory.json')
     verify_tar(bundle / 'files.tar', inventory_data)
     private = read_json(bundle / 'private-config.json')
+    config_count = container_config_count(private, manifest)
     verify_images(bundle / 'images.tar', [i['Id'] for i in private['images']], private['images'])
     with (bundle / 'database.dump').open('rb') as f:
         if f.read(5) != b'PGDMP':
@@ -371,10 +412,12 @@ def verify(bundle, *, allow_partial=False):
     return {'capture': 'COMPLETE', 'integrity': 'VERIFIED',
             'database_storage_consistency': 'NOT_PROVEN',
             'independent_copy': 'NOT_VERIFIED', 'restore': 'NOT_RUN',
-            'disaster_recovery_ready': False, 'bundle': str(bundle)}
+            'disaster_recovery_ready': False, 'bundle': str(bundle),
+            'bundle_format': manifest['format'], 'container_config_files': config_count}
 
 
 def capture(layout, output_root, runner, *, evidence_provider=None, discover_again=None):
+    selected_configs = config_selection(layout.get('container_config_paths', []))
     output_root = safe_path(output_root)
     sources = [safe_path(Path(p)) for p in layout['roots']]
     protected = [safe_path(Path(p)) for p in layout['protected']]
@@ -428,6 +471,9 @@ def capture(layout, output_root, runner, *, evidence_provider=None, discover_aga
                  c.get('State', {}).get('StartedAt'), c.get('RestartCount')) for c in containers]
     before_signature = signature(layout['containers'])
     after_signature = signature(after['containers'])
+    if (selected_configs != config_selection(after.get('container_config_paths', []))
+            or selected_configs != config_selection(layout.get('container_config_paths', []))):
+        raise Stop('CONTAINER_CONFIG_SELECTION_CHANGED')
     if (before_signature != after_signature or layout['roots'] != after['roots']
             or layout['protected'] != after['protected']
             or layout.get('database_user', 'postgres') != after.get('database_user', 'postgres')
@@ -436,7 +482,7 @@ def capture(layout, output_root, runner, *, evidence_provider=None, discover_aga
     private = {'containers': layout['containers'], 'database': meta,
                'database_user': layout.get('database_user', 'postgres'),
                'images': image_meta, 'roots': [str(p) for p in sources],
-               'contains_secrets': True}
+               'contains_secrets': True, 'container_config_paths': selected_configs}
     if evidence_provider is not None:
         evidence = evidence_provider(layout, meta, files, partial)
         if not isinstance(evidence, dict) or evidence.get('version') != 1:
@@ -450,6 +496,11 @@ def capture(layout, output_root, runner, *, evidence_provider=None, discover_aga
                 'independent_copy': 'NOT_VERIFIED', 'restore': 'NOT_RUN',
                 'disaster_recovery_ready': False,
                 'payloads': {p: hash_file(partial / p) for p in sorted(PAYLOADS)}}
+    if isinstance(private.get('proof'), dict) and 'container_config' in private['proof']:
+        import container_config
+        manifest['format'] = FORMAT_CONTAINER_CONFIG
+        manifest['required_features'] = [container_config.FEATURE]
+    container_config_count(private, manifest)
     write_json(partial / 'manifest.json', manifest)
     verify(partial, allow_partial=True)
     return finalize(partial, final)
