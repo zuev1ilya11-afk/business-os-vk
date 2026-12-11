@@ -113,6 +113,7 @@ def enrich_config(layout, query):
     result = copy.copy(layout)
     result["roots"] = roots
     result["container_config_paths"] = sorted(container_paths)
+    result["database_data_sources"] = sorted(str(p) for p in live_sources)
     result["protected"] = sorted(set(Path(p) for p in layout.get("protected", []))
                                  | set(live_sources))
     return result
@@ -185,7 +186,7 @@ def snapshot_client(layout, runner):
     args.insert(1, "-i")
     env = {k: v for k, v in os.environ.items() if not k.startswith("DOCKER_")}
     return Snapshot([runner.binary, "--host=unix:///var/run/docker.sock", *args],
-                    layout["database"], env=env)
+                    layout["database"], env=env, data_paths=layout.get("database_data_sources"))
 
 
 def capture_with_snapshot(layout, output, runner, *, session_factory=None, discover_again=None):
@@ -206,7 +207,8 @@ def capture_with_snapshot(layout, output, runner, *, session_factory=None, disco
             container(layout, "db"), config_paths, runner)) if config_paths else None)
         tx = stack.enter_context(factory())
         evidence = {"version": 1, "snapshot": tx.snapshot,
-                    **proof.fingerprints(tx.query),
+                    **proof.fingerprints(tx.query,
+                                         table_fingerprint=getattr(tx, "fingerprint_table", None)),
                     "storage_root": str(storage_source(layout)),
                     "storage_env": storage_env,
                     "storage_files": proof.storage_paths(tx.query(proof.STORAGE_SQL), storage_env)}

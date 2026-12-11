@@ -34,6 +34,7 @@ DEFAULT_OUTPUT = Path('/root/bos-recovery')
 FORMAT = 1
 FORMAT_CONTAINER_CONFIG = 2
 FORMAT_STORAGE_XATTRS = 3
+FORMAT_TABLE_STREAM = 4
 
 
 class Stop(Exception):
@@ -399,7 +400,20 @@ def bundle_features(private, manifest):
         features.append('container_config_fd_v1')
     if 'storage_xattrs' in private:
         features.append('storage_xattrs_v1')
-    version = (FORMAT_STORAGE_XATTRS if 'storage_xattrs_v1' in features else
+    if isinstance(proof, dict) and 'table_fingerprint_method' in proof:
+        import proof as table_proof
+        table_proof.validate_stream_proof(proof)
+        features.append(table_proof.STREAM_FEATURE)
+    elif isinstance(proof, dict) and 'tables' in proof:
+        import proof as table_proof
+        tables = proof['tables']
+        if isinstance(tables, list) and any(
+                isinstance(row, dict) and type(row.get('count')) is int
+                and row['count'] > table_proof.MAX_ROWS for row in tables):
+            raise Stop('TABLE_PROOF_METHOD_REQUIRED')
+        table_proof.validate_table_rows(tables)
+    version = (FORMAT_TABLE_STREAM if 'table_fingerprint_stream_v1' in features else
+               FORMAT_STORAGE_XATTRS if 'storage_xattrs_v1' in features else
                FORMAT_CONTAINER_CONFIG if features else FORMAT)
     if (manifest.get('format') != version
             or (features and manifest.get('required_features') != features)
@@ -442,7 +456,8 @@ def verify(bundle, *, allow_partial=False):
         raise Stop('PRIVATE_FILE_REQUIRED')
     manifest = read_json(bundle / 'manifest.json')
     if (type(manifest.get('format')) is not int
-            or manifest['format'] not in (FORMAT, FORMAT_CONTAINER_CONFIG, FORMAT_STORAGE_XATTRS)
+            or manifest['format'] not in (FORMAT, FORMAT_CONTAINER_CONFIG, FORMAT_STORAGE_XATTRS,
+                                          FORMAT_TABLE_STREAM)
             or manifest.get('capture') != 'COMPLETE'
             or set(manifest.get('payloads', {})) != PAYLOADS):
         raise Stop('MANIFEST_INVALID')
@@ -578,6 +593,10 @@ def capture(layout, output_root, runner, *, evidence_provider=None, discover_aga
     if attributes is not None:
         manifest['format'] = FORMAT_STORAGE_XATTRS
         manifest.setdefault('required_features', []).append(storage_xattrs.FEATURE)
+    if isinstance(private.get('proof'), dict) and 'table_fingerprint_method' in private['proof']:
+        import proof as table_proof
+        manifest['format'] = FORMAT_TABLE_STREAM
+        manifest.setdefault('required_features', []).append(table_proof.STREAM_FEATURE)
     container_config_count(private, manifest)
     write_json(partial / 'manifest.json', manifest)
     verify(partial, allow_partial=True)

@@ -6,6 +6,9 @@ from pathlib import PurePosixPath
 import backup
 
 MAX_ROWS = 100000
+MAX_STREAM_ROWS = 5000000
+STREAM_METHOD = "sorted_md5_stream_v1"
+STREAM_FEATURE = "table_fingerprint_stream_v1"
 MAX_TABLES = 256
 CANONICAL_SETTINGS = """SET LOCAL timezone='UTC';
 SET LOCAL search_path=pg_catalog; SET LOCAL datestyle='ISO,YMD';
@@ -91,7 +94,7 @@ def storage_paths(rows, env):
     return result
 
 
-def fingerprint_tables(query):
+def fingerprint_tables(query, table_fingerprint=None):
     tables = query(TABLES_SQL)
     need(isinstance(tables, list) and 0 < len(tables) <= MAX_TABLES,
          "TABLE_PROOF_LIMIT")
@@ -107,9 +110,11 @@ def fingerprint_tables(query):
                "md5(coalesce(string_agg(h,'' ORDER BY h),''))) FROM "
                "(SELECT md5(to_jsonb(t)::text) h FROM " + name
                + " t LIMIT 100001) hashes;")
-        value = query(sql)
+        value = (query(sql) if table_fingerprint is None
+                 else table_fingerprint(key[0], key[1]))
+        maximum = MAX_ROWS if table_fingerprint is None else MAX_STREAM_ROWS
         need(isinstance(value, dict) and type(value.get("count")) is int
-             and 0 <= value["count"] <= MAX_ROWS, "TABLE_PROOF_ROW_LIMIT")
+             and 0 <= value["count"] <= maximum, "TABLE_PROOF_ROW_LIMIT")
         need(isinstance(value.get("hash"), str)
              and re.fullmatch(r"[a-f0-9]{32}", value["hash"]), "TABLE_PROOF_INVALID")
         result.append({**row, **value})
@@ -131,7 +136,7 @@ def globals_sql(exclude_role=None):
                      + literal + ")"))
 
 
-def fingerprints(query, exclude_role=None):
+def fingerprints(query, exclude_role=None, table_fingerprint=None):
     globals_ = query(globals_sql(exclude_role))
     need(isinstance(globals_, dict)
          and set(globals_) == {"roles", "memberships", "settings"}
@@ -140,14 +145,41 @@ def fingerprints(query, exclude_role=None):
     properties = query(DB_PROPERTIES_SQL)
     need(isinstance(properties, dict) and set(properties) ==
          {"encoding", "collate", "ctype", "provider", "locale"}, "DATABASE_PROPERTIES_INVALID")
-    return {"tables": fingerprint_tables(query), "globals": globals_,
-            "database_properties": properties}
+    result = {"tables": fingerprint_tables(query, table_fingerprint), "globals": globals_,
+              "database_properties": properties}
+    if table_fingerprint is not None:
+        result["table_fingerprint_method"] = STREAM_METHOD
+    return result
+
+
+def validate_stream_proof(evidence):
+    need(isinstance(evidence, dict) and evidence.get("table_fingerprint_method") == STREAM_METHOD,
+         "TABLE_PROOF_METHOD_INVALID")
+    return validate_table_rows(evidence.get("tables"), MAX_STREAM_ROWS)
+
+
+def validate_table_rows(tables, maximum=MAX_ROWS):
+    need(isinstance(tables, list) and 0 < len(tables) <= MAX_TABLES, "TABLE_PROOF_LIMIT")
+    seen = set()
+    for row in tables:
+        need(isinstance(row, dict) and set(row) == {"schema", "table", "count", "hash"},
+             "TABLE_PROOF_INVALID")
+        identifier(row["schema"])
+        identifier(row["table"])
+        key = (row["schema"], row["table"])
+        need(key not in seen, "TABLE_PROOF_DUPLICATE")
+        seen.add(key)
+        need(type(row["count"]) is int and 0 <= row["count"] <= maximum,
+             "TABLE_PROOF_ROW_LIMIT")
+        need(isinstance(row["hash"], str) and re.fullmatch(r"[a-f0-9]{32}", row["hash"]),
+             "TABLE_PROOF_INVALID")
+    return len(tables)
 
 
 def compare(expected, actual):
     need(isinstance(expected, dict) and isinstance(actual, dict),
          "RESTORE_PROOF_INVALID")
-    for field in ("tables", "globals", "database_properties"):
+    for field in ("tables", "globals", "database_properties", "table_fingerprint_method"):
         if field in expected:
             need(expected[field] == actual.get(field), "RESTORE_" + field.upper() + "_MISMATCH")
     need("tables" in expected and "globals" in expected, "RESTORE_PROOF_MISSING")

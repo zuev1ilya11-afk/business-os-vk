@@ -37,7 +37,7 @@ Do not merge this delivery branch into an application branch.
   inode before opening it for I/O, including refusal of a substituted FIFO.
   Keep the capture receipt's manifest digest separately: internal hashes
   alone do not authenticate a bundle against rewriting of every payload/hash.
-- Captures with Storage attributes require **bundle format 3** and
+- Storage-attribute preservation was introduced in **bundle format 3** with
   `storage_xattrs_v1`, plus `container_config_fd_v1` when applicable. Format
   1/2 readers refuse these bundles. Never strip metadata/feature markers or
   downgrade the format to make an old restorer accept one.
@@ -63,11 +63,12 @@ Do not merge this delivery branch into an application branch.
   time and SHA-256 inside the **private** hashed proof. A successful receipt
   includes `container_config_files` and `bundle_format`.
   The private selected-path list must exactly match the stored file proof.
-- Captures containing these files use **bundle format 2**, requiring
+- Container-local configuration preservation was introduced in **bundle format 2**, requiring
   `container_config_fd_v1`. Older restore tools deliberately refuse it.
   Do not lower the format number or remove its feature marker to force an old
   restorer to run: it would omit configuration. A format2-capable isolated
-  restore must still be implemented and verified before deployment.
+  restore must still be implemented and verified before deployment. Current native
+  streamed captures use format 4 while retaining these required feature markers.
 - Fingerprints cover supported application tables, roles and Storage object
   references. They are private evidence for a later isolated restore, not proof
   that application behavior or disaster recovery has already been tested.
@@ -76,6 +77,35 @@ Do not merge this delivery branch into an application branch.
   Never commit, upload publicly, or paste their contents into an issue.
 - A same-disk copy does not protect against disk loss. A separate verified
   private copy and a successful isolated restore are required before deployment.
+
+## Large-table proofs
+
+Native capture streams sorted row digests through the same owned read-only,
+repeatable-read session that exports the database dump snapshot. The client
+updates the digest incrementally, instead of collecting the row hashes in a
+large aggregate. Duplicates and SQL NULL hashes retain the previous count/hash
+semantics. A per-table end token and an independent count in that snapshot
+must match; incomplete, invalid or excessive output stops capture.
+
+The hard table budget is 5,000,000 rows, with at most one extra row inspected
+to detect overflow. A prefix is never accepted as a complete table. Storage
+reference limits and table selection are unchanged; no history is excluded.
+Every proven database data/tablespace source requires at least 1 GiB free.
+The session uses transaction-local work_mem 4 MiB, temp_file_limit 512 MiB,
+parallel gather disabled and a 45-second statement timeout. The client query
+deadline and owned-process cleanup still apply. No global setting, role grant,
+cron configuration or service restart is performed.
+
+These captures require **bundle format 4**, proof method
+`sorted_md5_stream_v1`, and required feature `table_fingerprint_stream_v1`,
+plus the applicable container-config and Storage-xattr features. Readers for
+formats 1/2/3 must refuse format 4, not ignore the method marker. Restore proof
+comparison must use the matching streamed method.
+
+Synthetic native PostgreSQL tests include a 1.7-million-row capture and restore,
+and a concurrent source insert outside the captured snapshot. This is component
+evidence, not a production restore/rollback drill. A complete format4 production
+restorer and a verified independent copy remain required before deployment.
 
 ## Usage
 
