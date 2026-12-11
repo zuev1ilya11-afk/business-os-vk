@@ -5,7 +5,7 @@ import zipfile
 
 FILES = (
     "__main__.py", "backup.py", "capture_cli.py", "capture_guard.py", "container_config.py",
-    "discovery.py", "image_archive.py", "proof.py", "snapshot.py",
+    "discovery.py", "image_archive.py", "proof.py", "snapshot.py", "storage_xattrs.py",
 )
 
 

@@ -5,6 +5,7 @@ Python 3.10+, standard library only. A verified archive is not a verified restor
 See README.md for the boundaries of online DB + filesystem capture.
 """
 import argparse
+from contextlib import contextmanager
 import datetime as dt
 import hashlib
 import io
@@ -32,6 +33,7 @@ MAX_MANIFEST = 128 * MIB
 DEFAULT_OUTPUT = Path('/root/bos-recovery')
 FORMAT = 1
 FORMAT_CONTAINER_CONFIG = 2
+FORMAT_STORAGE_XATTRS = 3
 
 
 class Stop(Exception):
@@ -82,12 +84,50 @@ def stable_stat(s):
     return (s.st_dev, s.st_ino, s.st_mode, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
 
 
+@contextmanager
+def pinned_read(path, expected, *, allow_directory=False, changed='FILE_CHANGED'):
+    """Classify a no-follow pinned inode before obtaining any I/O descriptor."""
+    path = safe_path(path)
+    parent = pathfd = fd = None
+    try:
+        parent = os.open('/', os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+        for part in path.parts[1:-1]:
+            child = os.open(part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                            dir_fd=parent)
+            os.close(parent)
+            parent = child
+        pathfd = os.open(path.name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
+        before = os.fstat(pathfd)
+        directory = stat.S_ISDIR(before.st_mode)
+        if not (stat.S_ISREG(before.st_mode) or (allow_directory and directory)):
+            raise Stop('FILE_TYPE_UNSUPPORTED')
+        if not directory and before.st_nlink != 1:
+            raise Stop('HARDLINK_UNSUPPORTED')
+        if stable_stat(before) != expected:
+            raise Stop(changed)
+        flags = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC
+        if directory:
+            flags |= os.O_DIRECTORY
+        fd = os.open('/proc/self/fd/' + str(pathfd), flags)
+        if stable_stat(os.fstat(fd)) != expected:
+            raise Stop(changed)
+        yield fd
+        after = os.fstat(fd)
+        if (stable_stat(after) != expected or (not directory and after.st_nlink != 1)
+                or stable_stat(safe_path(path).lstat()) != expected):
+            raise Stop(changed)
+    finally:
+        for owned in (fd, pathfd, parent):
+            if owned is not None:
+                os.close(owned)
+
+
 def hash_file(path):
     before = path.lstat()
     if not stat.S_ISREG(before.st_mode):
         raise Stop('FILE_TYPE_UNSUPPORTED')
     h = hashlib.sha256()
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as f:
+    with pinned_read(path, stable_stat(before)) as fd, os.fdopen(os.dup(fd), 'rb') as f:
         if stable_stat(os.fstat(f.fileno())) != stable_stat(before):
             raise Stop('FILE_CHANGED')
         for chunk in iter(lambda: f.read(MIB), b''):
@@ -288,7 +328,8 @@ def archive_roots(path, entries):
                 files[name] = {'type': 'directory', 'bytes': 0}
             else:
                 info.size = s.st_size
-                with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as f:
+                with pinned_read(source, expected, changed='SOURCE_CHANGED') as fd, \
+                        os.fdopen(os.dup(fd), 'rb') as f:
                     if stable_stat(os.fstat(f.fileno())) != expected:
                         raise Stop('SOURCE_CHANGED')
                     reader = HashReader(f)
@@ -351,19 +392,32 @@ def config_selection(value):
     return sorted(value)
 
 
+def bundle_features(private, manifest):
+    features = []
+    proof = private.get('proof')
+    if isinstance(proof, dict) and 'container_config' in proof:
+        features.append('container_config_fd_v1')
+    if 'storage_xattrs' in private:
+        features.append('storage_xattrs_v1')
+    version = (FORMAT_STORAGE_XATTRS if 'storage_xattrs_v1' in features else
+               FORMAT_CONTAINER_CONFIG if features else FORMAT)
+    if (manifest.get('format') != version
+            or (features and manifest.get('required_features') != features)
+            or (not features and 'required_features' in manifest)):
+        raise Stop('BUNDLE_FEATURES_REQUIRED')
+
+
 def container_config_count(private, manifest):
     """New proof data must never be accepted by a format1-only restore reader."""
     proof = private.get('proof')
     selected = config_selection(private.get('container_config_paths', []))
     present = isinstance(proof, dict) and 'container_config' in proof
+    bundle_features(private, manifest)
     if not present:
-        if selected or manifest.get('format') != FORMAT or 'required_features' in manifest:
+        if selected:
             raise Stop('CONTAINER_CONFIG_FORMAT_REQUIRED')
         return 0
     import container_config
-    if (manifest.get('format') != FORMAT_CONTAINER_CONFIG
-            or manifest.get('required_features') != [container_config.FEATURE]):
-        raise Stop('CONTAINER_CONFIG_FORMAT_REQUIRED')
     record = proof['container_config']
     if not isinstance(record, dict) or not isinstance(private.get('containers'), list):
         raise Stop('CONTAINER_CONFIG_RECORD_INVALID')
@@ -388,7 +442,7 @@ def verify(bundle, *, allow_partial=False):
         raise Stop('PRIVATE_FILE_REQUIRED')
     manifest = read_json(bundle / 'manifest.json')
     if (type(manifest.get('format')) is not int
-            or manifest['format'] not in (FORMAT, FORMAT_CONTAINER_CONFIG)
+            or manifest['format'] not in (FORMAT, FORMAT_CONTAINER_CONFIG, FORMAT_STORAGE_XATTRS)
             or manifest.get('capture') != 'COMPLETE'
             or set(manifest.get('payloads', {})) != PAYLOADS):
         raise Stop('MANIFEST_INVALID')
@@ -403,6 +457,13 @@ def verify(bundle, *, allow_partial=False):
     verify_tar(bundle / 'files.tar', inventory_data)
     private = read_json(bundle / 'private-config.json')
     config_count = container_config_count(private, manifest)
+    xattr_files = xattr_values = 0
+    import storage_xattrs
+    if storage_xattrs.inventory_bindings(inventory_data) and 'storage_xattrs' not in private:
+        raise Stop('STORAGE_XATTR_RECORD_REQUIRED')
+    if 'storage_xattrs' in private:
+        xattr_files, xattr_values = storage_xattrs.validate(
+            private['storage_xattrs'], private['containers'], private['roots'], inventory_data)
     verify_images(bundle / 'images.tar', [i['Id'] for i in private['images']], private['images'])
     with (bundle / 'database.dump').open('rb') as f:
         if f.read(5) != b'PGDMP':
@@ -413,10 +474,12 @@ def verify(bundle, *, allow_partial=False):
             'database_storage_consistency': 'NOT_PROVEN',
             'independent_copy': 'NOT_VERIFIED', 'restore': 'NOT_RUN',
             'disaster_recovery_ready': False, 'bundle': str(bundle),
-            'bundle_format': manifest['format'], 'container_config_files': config_count}
+            'bundle_format': manifest['format'], 'container_config_files': config_count,
+            'storage_xattr_files': xattr_files, 'storage_xattr_values': xattr_values}
 
 
 def capture(layout, output_root, runner, *, evidence_provider=None, discover_again=None):
+    import storage_xattrs
     selected_configs = config_selection(layout.get('container_config_paths', []))
     output_root = safe_path(output_root)
     sources = [safe_path(Path(p)) for p in layout['roots']]
@@ -425,6 +488,7 @@ def capture(layout, output_root, runner, *, evidence_provider=None, discover_aga
         raise Stop('OUTPUT_OVERLAPS_SOURCE')
     output_root = private_dir(output_root, create=True)
     entries = inventory(sources)
+    attributes = storage_xattrs.scan(entries, layout['containers'])
     meta = json.loads(runner(db_command(layout, 'psql',
         ['-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-d', layout['database'], '-c', META_SQL], 30)))
     if (meta['database'] != layout['database'] or not 170000 <= meta['version'] < 180000
@@ -459,6 +523,10 @@ def capture(layout, output_root, runner, *, evidence_provider=None, discover_aga
                  input_path=partial / 'database.dump')
     (partial / 'toc.partial').unlink()
     files = archive_roots(partial / 'files.tar', entries)
+    if attributes is not None:
+        for member, values in attributes['files'].items():
+            files[member]['storage_xattr_hashes'] = {
+                key: value['sha256'] for key, value in values.items()}
     if inventory(sources) != entries:
         raise Stop('SOURCE_CHANGED')
     runner.write(['image', 'save', *image_ids], partial / 'images.tar',
@@ -488,6 +556,13 @@ def capture(layout, output_root, runner, *, evidence_provider=None, discover_aga
         if not isinstance(evidence, dict) or evidence.get('version') != 1:
             raise Stop('CAPTURE_PROOF_INVALID')
         private['proof'] = evidence
+    if storage_xattrs.scan(entries, layout['containers']) != attributes:
+        raise Stop('STORAGE_XATTR_SOURCE_CHANGED')
+    if inventory(sources) != entries:
+        raise Stop('SOURCE_CHANGED')
+    if attributes is not None:
+        storage_xattrs.validate(attributes, layout['containers'], private['roots'], files)
+        private['storage_xattrs'] = attributes
     write_json(partial / 'private-config.json', private)
     write_json(partial / 'inventory.json', files)
     manifest = {'format': FORMAT, 'capture': 'COMPLETE', 'started_at': started,
@@ -500,6 +575,9 @@ def capture(layout, output_root, runner, *, evidence_provider=None, discover_aga
         import container_config
         manifest['format'] = FORMAT_CONTAINER_CONFIG
         manifest['required_features'] = [container_config.FEATURE]
+    if attributes is not None:
+        manifest['format'] = FORMAT_STORAGE_XATTRS
+        manifest.setdefault('required_features', []).append(storage_xattrs.FEATURE)
     container_config_count(private, manifest)
     write_json(partial / 'manifest.json', manifest)
     verify(partial, allow_partial=True)

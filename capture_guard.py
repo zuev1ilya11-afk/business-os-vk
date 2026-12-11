@@ -10,6 +10,7 @@ import backup
 import discovery
 import proof
 import container_config
+import storage_xattrs
 
 PROFILE_BUILD = "a6b5d500da608c0850a0"
 PROFILE_BUILD_SHA = "d43d313392906f6c8ac5f915479f26200995e3b603ef9eda3ac7b7aa56275c10"
@@ -171,16 +172,9 @@ def discover_current(runner):
     return enrich_config(layout, lambda sql: json_query(runner, layout, sql))
 
 
-def check_attributes(entries):
-    # The inherited extractor proves uid/gid/mode and bytes, not arbitrary ACLs
-    # or xattrs. Refuse rather than silently dropping unsupported protection.
-    need(hasattr(os, "listxattr"), "EXTENDED_ATTRIBUTE_INSPECTION_UNAVAILABLE")
-    for path, _ in entries.values():
-        try:
-            attributes = os.listxattr(path, follow_symlinks=False)
-        except OSError:
-            raise backup.Stop("EXTENDED_ATTRIBUTE_INSPECTION_FAILED") from None
-        need(not attributes, "EXTENDED_ATTRIBUTES_REQUIRE_REVIEW")
+def check_attributes(entries, containers=()):
+    # Preserve only the reviewed Storage attributes; all other xattrs/ACLs stop.
+    return storage_xattrs.scan(entries, list(containers))
 
 
 def snapshot_client(layout, runner):
@@ -199,7 +193,7 @@ def capture_with_snapshot(layout, output, runner, *, session_factory=None, disco
     verify_frontend(layout["release"])
     need(layout["build"] == PROFILE_BUILD, "CAPTURE_PROFILE_CHANGED")
     baseline = backup.inventory([Path(p) for p in layout["roots"]])
-    check_attributes(baseline)
+    attributes = check_attributes(baseline, layout["containers"])
     store = container(layout, "storage")
     env = discovery.environment(store)
     need(env.get("STORAGE_BACKEND") == "file", "STORAGE_BACKEND_UNSUPPORTED")
@@ -220,7 +214,8 @@ def capture_with_snapshot(layout, output, runner, *, session_factory=None, disco
         def finish(captured_layout, metadata, inventory, partial):
             need(backup.inventory([Path(p) for p in captured_layout["roots"]]) == baseline,
                  "SNAPSHOT_FILES_CHANGED")
-            check_attributes(baseline)
+            need(check_attributes(baseline, captured_layout["containers"]) == attributes,
+                 "STORAGE_XATTR_SOURCE_CHANGED")
             current = json_query(runner, layout,
                      "BEGIN READ ONLY;" + proof.CANONICAL_SETTINGS + proof.GLOBALS_SQL + "ROLLBACK;")
             need(current == evidence["globals"], "GLOBAL_CATALOG_CHANGED")

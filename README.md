@@ -21,6 +21,29 @@ Do not merge this delivery branch into an application branch.
 - Files must remain stable across capture. Unsupported xattrs/ACLs, symlinks,
   hardlinks, special files, ambiguous layouts and unsupported table sizes cause
   refusal. This is intentionally conservative; do not bypass the checks.
+- The two reviewed Linux Storage attributes `user.supabase.cache-control` and
+  `user.supabase.content-type` are preserved, not ignored. They are accepted
+  only on regular single-link files beneath the exact file-backend Storage
+  source derived from the inspected container mounts. Other attributes, ACLs,
+  directories, special files and out-of-scope targets still cause refusal.
+  Values remain opaque bytes (including empty values), bounded to 64 KiB each
+  and 16 MiB total. No source attributes are written or removed.
+- Attribute bytes and digests remain private in `private-config.json`; a
+  separate per-file/key hash binding in `inventory.json` proves coverage.
+  Reads use no-follow descriptor traversal and inode/stat/name-set checks.
+  Initial and final scans must agree before a bundle can be promoted.
+  Empty attribute sets are also read through pinned descriptors and checked
+  for concurrent changes. File-content hashing and archiving classify the
+  inode before opening it for I/O, including refusal of a substituted FIFO.
+  Keep the capture receipt's manifest digest separately: internal hashes
+  alone do not authenticate a bundle against rewriting of every payload/hash.
+- Captures with Storage attributes require **bundle format 3** and
+  `storage_xattrs_v1`, plus `container_config_fd_v1` when applicable. Format
+  1/2 readers refuse these bundles. Never strip metadata/feature markers or
+  downgrade the format to make an old restorer accept one.
+  A format3-capable production restore/rollback is **not provided** here.
+  Synthetic Linux tests reconstruct new fixture files and compare exact bytes
+  and metadata; that is not a production restore drill or recovery readiness.
 - Four known PostgreSQL configuration paths under `/etc/postgresql` may be
   inside the running database container rather than a host mount. For these,
   the native Linux reader binds the exact Docker process with a pidfd and
@@ -80,7 +103,7 @@ fixtures, application history or workflow definitions are included here.
 ## Reproducible package
 
 Run `python3 build.py` from a checked-out immutable revision. The explicit
-nine-file allowlist, fixed ZIP metadata and uncompressed bytes make
+ten-file allowlist, fixed ZIP metadata and uncompressed bytes make
 `bos.pyz` reproducible. `bos.pyz.sha256` records its digest, but a digest
 downloaded alongside an artifact is not independent authentication: compare
 against the separately retained receipt.
